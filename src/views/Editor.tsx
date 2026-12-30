@@ -5,7 +5,7 @@ import { Button, Empty, Icon, Menu, Search, Select } from '../components/ui';
 import { clockSeconds, plural } from '../lib/format';
 import { monaco, setEditorTheme } from '../lib/luau';
 import {
-  closeTab, copy, deleteFile, detach, draftFile, exportFile, importFile, launch, moveFile, moveTab, newScript, openFile, openTab, reattach, renameFile, run, useStore,
+  attachRunning, closeTab, copy, deleteFile, detach, draftFile, exportFile, importFile, launch, moveFile, moveTab, newScript, openFile, openTab, reattach, renameFile, run, useStore,
   type Folder, type Level, type ScriptFile, type Settings,
 } from '../lib/store';
 import { themeById } from '../lib/themes';
@@ -27,6 +27,8 @@ export default function Editor() {
   const activeTab = useStore((s) => s.activeTab);
   const client = useStore((s) => s.client);
   const detached = useStore((s) => s.detached);
+  const attaching = useStore((s) => s.attaching);
+  const launching = useStore((s) => !!s.launch);
   const shown = useStore((s) => s.page === 'editor');
   const caret = useRef<HTMLSpanElement>(null);
   const file = files.find((f) => f.id === activeTab);
@@ -65,6 +67,7 @@ export default function Editor() {
                   ? [{ label: 'Detach', icon: 'plug', danger: true, onSelect: detach }]
                   : [
                     ...(detached ? [{ label: 'Attach again', icon: 'plug' as const, onSelect: () => void reattach() }] : []),
+                    { label: 'Attach to running Roblox', icon: 'plug' as const, onSelect: () => void attachRunning() },
                     { label: 'Launch Roblox', icon: 'rocket', onSelect: () => void launch() },
                   ]}
               >
@@ -72,6 +75,11 @@ export default function Editor() {
                 <span>{client ? (client.name ?? 'Roblox') : 'No client'}</span>
                 <Icon name="down" size={13} />
               </Menu>
+              {!client && (
+                <button type="button" className="run-attach" disabled={attaching || launching} title="Attach to a running Roblox client" onClick={() => void attachRunning()}>
+                  <Icon name="plug" size={14} />{attaching ? 'Attaching...' : 'Attach'}
+                </button>
+              )}
               <button type="button" className="run-go" title="Ctrl+Enter" disabled={!file} onClick={execute}><Icon name="play" size={14} />Execute</button>
             </div>
           </header>

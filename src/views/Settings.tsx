@@ -9,7 +9,7 @@ import { uid } from '../lib/format';
 import { host } from '../lib/host';
 import type { IconName } from '../lib/icons.gen';
 import {
-  change, DEFAULT_SETTINGS, fail, loadVersions, pickWallpaper, reinstallFiles, setExploitMethod, toast, useStore, type Page, type Settings as Values,
+  change, DEFAULT_SETTINGS, fail, loadVersions, pickWallpaper, reinstallFiles, toast, useStore, type Page, type Settings as Values,
 } from '../lib/store';
 import { accentOf, ACCENTS, SCENE_OPTIONS, themeById, THEMES, WALLPAPERS, type Theme } from '../lib/themes';
 import { useWallpaperSrc } from '../lib/wallpaper';
@@ -55,16 +55,12 @@ export const SECTIONS: Section[] = [
         flag('confirmClose', 'Ask before closing', 'Only asks while a client is attached.'),
       ] },
       { name: 'Launch', rows: [
-        {
-          title: 'Exploit method', note: 'Emulator runs the modified DLL. Injection swaps the stock DLL into RobloxPlayerBeta.dll, renames the emulator DLL to RobloxPlayerBeta.dll.emu, then injects; picking Emulator swaps them back.', keys: ['exploitMethod'],
-          control: (v) => <Select label="Exploit method" value={v.exploitMethod} options={[{ value: 'emulator', label: 'Emulator' }, { value: 'injection', label: 'Injection' }]} onChange={(value) => void setExploitMethod(value as Values['exploitMethod'])} />,
-        },
-        { title: 'Roblox folder', note: 'Auto-detected from Roblox, Bloxstrap, Fishstrap, ExploitStrap and other launchers. Pick a folder to override; Orion writes its files into that single folder and swaps the DLLs there.', control: () => <RobloxFolder /> },
+        { title: 'Roblox folder', note: 'Auto-detected from Roblox, Bloxstrap, Fishstrap, ExploitStrap and other launchers. Pick a folder to override; Orion keeps the stock RobloxPlayerBeta.dll there and injects the module with the injector.', control: () => <RobloxFolder /> },
       ] },
       { name: 'Files', rows: [
         { title: 'Reinstall files', note: 'Download every Orion file again and rewrite Orion\'s copies and your selected Roblox folder.', control: () => <FileAction kind="reinstall" />, below: () => <ReinstallProgress /> },
         { title: 'Delete files', note: 'Remove downloaded Orion files, Orion\'s copies of Roblox and the install manifest. Your selected Roblox folder is not changed.', control: () => <FileAction kind="delete" /> },
-        { title: 'Restore Roblox', note: 'Put the original RobloxPlayerBeta.dll back from RobloxPlayerBeta.dll.bak and remove Orion files from your selected Roblox folder.', control: () => <FileAction kind="restore" /> },
+        { title: 'Restore Roblox', note: 'Put the original RobloxPlayerBeta.dll back if an older emulator install changed it, and remove leftover Orion files from your selected Roblox folder.', control: () => <FileAction kind="restore" /> },
       ] },
       { name: 'Discord', rows: [
         flag('discord', 'Discord status', 'Show Orion on your Discord profile while it is open.'),
@@ -235,7 +231,7 @@ const FILE_ACTIONS: Record<FileActionKind, {
     label: 'Reinstall',
     busy: 'Reinstalling...',
     title: 'Reinstall Orion files?',
-    body: 'Every Orion file is downloaded again and written into your Roblox folder, with the stock DLL kept as RobloxPlayerBeta.dll.bak. Close Roblox first.',
+    body: 'Every Orion file is downloaded again, and your Roblox folder is put back on its stock RobloxPlayerBeta.dll if an older emulator install changed it. Close Roblox first.',
     toast: () => 'Orion files reinstalled',
     run: () => host.reinstall(),
   },
@@ -251,7 +247,7 @@ const FILE_ACTIONS: Record<FileActionKind, {
     label: 'Restore Roblox',
     busy: 'Restoring...',
     title: 'Restore Roblox to normal?',
-    body: 'The original RobloxPlayerBeta.dll is put back as RobloxPlayerBeta.dll, RobloxPlayerBeta.dll.emu is removed, and Module.dll, emu.ini and OrionInjector.exe are removed from the Roblox folder. Close Roblox first.',
+    body: 'The original RobloxPlayerBeta.dll is put back if an older emulator install changed it, and leftover Orion files are removed from the Roblox folder. Close Roblox first.',
     toast: (restored) => restored > 0 ? 'Roblox restored to normal' : 'Orion files removed from the Roblox folder',
     run: () => host.restoreRoblox(),
   },
@@ -292,8 +288,6 @@ function FileAction({ kind }: { kind: FileActionKind }) {
 
 const INSTALL_LABELS: Record<string, string> = {
   'Module.dll': 'Orion module',
-  'RobloxPlayerBeta.dll': 'Emulator',
-  'emu.ini': 'Emulator settings',
   'OrionInjector.exe': 'Injector',
 };
 const fileSize = (bytes: number) =>

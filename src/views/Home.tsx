@@ -7,8 +7,8 @@ import { ago, clock, DAY, longDate, plural, startOfDay } from '../lib/format';
 import type { IconName } from '../lib/icons.gen';
 import { host } from '../lib/host';
 import {
-  copy, detach, findScripts, importFile, launch, loadGames, newScript, openSettings, openTab, openUrl, run, useStore,
-  type Activity, type Recent,
+  attachRunning, copy, detach, findScripts, importFile, launch, loadGames, newScript, openSettings, openTab, openUrl, run,
+  useStore, type Activity, type Recent,
 } from '../lib/store';
 
 const VERB: Record<Activity['kind'], string> = { join: 'Joined', run: 'Ran', save: 'Exported' };
@@ -93,6 +93,8 @@ function resume(recent: Recent) {
 
 function Hero({ hasArt, recent, name, activity }: { hasArt: boolean; recent?: Recent; name?: string; activity: Activity[] }) {
   const client = useStore((s) => s.client);
+  const attaching = useStore((s) => s.attaching);
+  const launching = useStore((s) => !!s.launch);
   const files = useStore((s) => s.files).filter((f) => recent?.files.includes(f.id));
   const now = Date.now();
   const playing = !!client && client.universeId === recent?.universeId;
@@ -107,7 +109,12 @@ function Hero({ hasArt, recent, name, activity }: { hasArt: boolean; recent?: Re
             {recent && <Button look="primary" icon="play" onClick={() => launch(recent)}>{playing ? 'Rejoin' : 'Join'}</Button>}
             {client
               ? <button type="button" className="btn glass" onClick={detach}><Lens blur={1.5} depth={15} bend={60} /><Icon name="plug" />Detach</button>
-              : <button type="button" className={recent ? 'btn glass' : 'btn primary'} onClick={() => launch()}>{recent && <Lens blur={1.5} depth={15} bend={60} />}<Icon name="rocket" />Launch Roblox</button>}
+              : <button type="button" className={recent ? 'btn glass' : 'btn primary'} disabled={attaching} onClick={() => launch()}>{recent && <Lens blur={1.5} depth={15} bend={60} />}<Icon name="rocket" />Launch Roblox</button>}
+            {!client && (
+              <button type="button" className="btn glass" disabled={attaching || launching} onClick={() => void attachRunning()}>
+                <Lens blur={1.5} depth={15} bend={60} /><Icon name="plug" />{attaching ? 'Attaching...' : 'Attach'}
+              </button>
+            )}
             {recent && <button type="button" className="btn glass square" aria-label="Open last scripts" title="Open last scripts" onClick={() => resume(recent)}><Lens blur={1.5} depth={15} bend={60} /><Icon name="history" /></button>}
             {recent && <Menu label="More for this game" className="btn glass square" align="start" items={gameMenu(recent)}><Lens blur={1.5} depth={15} bend={60} /><Icon name="dots" /></Menu>}
           </div>
@@ -247,13 +254,11 @@ function Heatmap({ activity }: { activity: Activity[] }) {
 function Overview() {
   const client = useStore((s) => s.client);
   const v = useStore((s) => s.versions);
-  const method = useStore((s) => s.settings.exploitMethod);
   const current = !!v?.installed
     && v.installed.module === v.module
     && v.installed.emulator === v.emulator?.tag
     && v.installed.injector === v.injector?.tag
     && v.installed.client === v.client?.hash;
-  const supported = !!v?.roblox && v.emulator?.roblox === v.roblox.version;
   return (
     <section className="card overview">
       <header>
@@ -266,8 +271,7 @@ function Overview() {
         <div><dt>Client</dt><dd><i className={client ? 'dot on' : 'dot'} />{client ? (client.name ?? 'Roblox') : 'Not attached'}</dd></div>
         <div><dt>Roblox</dt><dd title={v?.roblox?.hash}>{!v ? 'Checking' : v.installed?.client ? (!v.client ? 'Installed' : v.client.hash === v.installed.client ? v.client.version : 'Older version') : 'Not installed'}</dd></div>
         <div><dt>Module</dt><dd>{v?.installed?.module ?? 'Not installed'}</dd></div>
-        <div><dt>Emulator</dt><dd title={v?.emulator?.tag}>{!v?.emulator ? (!v ? 'Checking' : v.installed?.client ? 'Installed' : 'Not installed') : !v.installed?.client ? 'Not installed' : supported ? <><Icon name="checkCircle" size={14} />Up to date</> : <><Icon name="warning" size={14} />Waiting for update</>}</dd></div>
-        <div><dt>Method</dt><dd title="Change in Settings, General">{method === 'injection' ? 'Injection' : 'Emulator'}</dd></div>
+        <div><dt>Injector</dt><dd title={v?.injector?.tag}>{!v ? 'Checking' : v.installed?.injector || 'Not installed'}</dd></div>
       </dl>
     </section>
   );

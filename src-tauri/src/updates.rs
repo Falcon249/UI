@@ -14,8 +14,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const MODULE_REPO: &str = "Orion-Executor/Module";
 const EMULATOR_REPO: &str = "Orion-Executor/Emulator";
-const INJECTOR_REPO: &str = "Orion-Executor/Injector";
 const INJECTOR_FILE: &str = "OrionInjector.exe";
+const INJECTOR_URL: &str = "https://github.com/Orion-Executor/Injector";
+const BUNDLED_INJECTOR: &[u8] = include_bytes!("../resources/OrionInjector.exe");
+const BUNDLED_INJECTOR_TAG: &str = "1.2";
 const CDN: &str = "https://setup.rbxcdn.com";
 
 const APP_SETTINGS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Settings>\n\t<ContentFolder>content</ContentFolder>\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\n</Settings>\n";
@@ -26,6 +28,30 @@ fn folder() -> PathBuf {
 }
 fn manifest() -> PathBuf {
     folder().join("installed.json")
+}
+
+/// The injector shipped inside this build: its SHA-256 and size.
+fn bundled_injector() -> (String, u64) {
+    static INFO: LazyLock<(String, u64)> = LazyLock::new(|| {
+        let mut hasher = Sha256::new();
+        hasher.update(BUNDLED_INJECTOR);
+        (hex::encode(hasher.finalize()), BUNDLED_INJECTOR.len() as u64)
+    });
+    INFO.clone()
+}
+
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(hex::encode(hasher.finalize()))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -89,17 +115,18 @@ pub fn installed() -> Option<Installed> {
     if !state.files.keys().all(|name| folder().join(name).exists()) {
         return None;
     }
-    if !state.injector.is_empty()
-        && (state.injector_sha.is_empty() || !folder().join(INJECTOR_FILE).exists())
-    {
+    let injector_ok = !state.injector.is_empty()
+        && !state.injector_sha.is_empty()
+        && file_sha256(&folder().join(INJECTOR_FILE)).as_deref() == Some(state.injector_sha.as_str());
+    if !injector_ok {
         state.injector.clear();
         state.injector_sha.clear();
     }
     let dir = installed_dir(&state);
+    // Orion's own files live in bin; the client folder only needs stock Roblox files.
     let ready = !state.client.is_empty()
-        && std::iter::once("RobloxPlayerBeta.exe".to_string())
-            .chain(state.files.keys().cloned())
-            .all(|name| dir.join(name).exists());
+        && dir.join("RobloxPlayerBeta.exe").exists()
+        && dir.join("RobloxPlayerBeta.dll").exists();
     if !ready {
         state.client.clear();
     }
@@ -124,6 +151,52 @@ pub fn active_client() -> Option<(String, PathBuf)> {
     }
     let dir = installed_dir(&state);
     Some((state.client, dir))
+}
+
+/// Puts the injector baked into this build at `%APPDATA%\Orion\bin\OrionInjector.exe`,
+/// replacing an older download (such as the v1.4 release with stale client patches).
+pub fn ensure_injector() -> Result<(), String> {
+    let path = folder().join(INJECTOR_FILE);
+    let (sha, _) = bundled_injector();
+    if file_sha256(&path).as_deref() == Some(sha.as_str()) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder()).map_err(|e| format!("Could not prepare the injector folder ({e})."))?;
+    let part = side_path(&path, ".part");
+    std::fs::write(&part, BUNDLED_INJECTOR).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("Could not write the injector ({e}).")
+    })?;
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|_| {
+            let _ = std::fs::remove_file(&part);
+            "The injector is in use. Close Roblox and try again.".to_string()
+        })?;
+    }
+    std::fs::rename(&part, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("Could not install the injector ({e}).")
+    })?;
+    Ok(())
+}
+
+/// Startup repair: replaces an older installed injector with the bundled one and
+/// keeps the install manifest in step.
+pub fn sync_injector() {
+    let Ok(raw) = std::fs::read_to_string(manifest()) else { return };
+    let Ok(mut state) = serde_json::from_str::<Installed>(&raw) else { return };
+    if ensure_injector().is_err() {
+        return;
+    }
+    let (sha, _) = bundled_injector();
+    if state.injector == BUNDLED_INJECTOR_TAG && state.injector_sha == sha {
+        return;
+    }
+    state.injector = BUNDLED_INJECTOR_TAG.to_string();
+    state.injector_sha = sha;
+    if let Ok(pretty) = serde_json::to_string_pretty(&state) {
+        let _ = std::fs::write(manifest(), pretty);
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -151,18 +224,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Whether the active RobloxPlayerBeta.dll in a client folder is the emulator one.
-pub fn emulator_dll_active(dir: &Path) -> bool {
-    let active = dir.join("RobloxPlayerBeta.dll");
-    let emulator = folder().join("RobloxPlayerBeta.dll");
-    active.is_file() && emulator.is_file() && same_file(&active, &emulator)
-}
-
 /// Whether the active RobloxPlayerBeta.dll in a client folder is the stock one.
 pub fn stock_dll_active(dir: &Path) -> bool {
     let active = dir.join("RobloxPlayerBeta.dll");
     let emulator = folder().join("RobloxPlayerBeta.dll");
-    active.is_file() && emulator.is_file() && !same_file(&active, &emulator)
+    active.is_file() && (!emulator.is_file() || !same_file(&active, &emulator))
 }
 
 /// Release notes as short lines, without the commit hashes.
@@ -359,11 +425,10 @@ fn tag_of(release: &serde_json::Value) -> &str {
 }
 
 async fn load() -> serde_json::Value {
-    let (weao, modules, emulators, injectors) = tokio::join!(
+    let (weao, modules, emulators) = tokio::join!(
         get_json_ua("https://weao.xyz/api/versions/current", "WEAO-3PService"),
         releases(MODULE_REPO),
         releases(EMULATOR_REPO),
-        releases(INJECTOR_REPO),
     );
     let weao = weao.ok();
 
@@ -380,7 +445,6 @@ async fn load() -> serde_json::Value {
     });
 
     let module = modules.iter().find(|r| pick(r, "Module.dll").is_some());
-    let injector = injectors.iter().find(|r| pick(r, "Orion.exe").is_some());
     let usable: Vec<&serde_json::Value> = emulators
         .iter()
         .filter(|r| pick(r, "RobloxPlayerBeta.dll").is_some())
@@ -465,20 +529,14 @@ async fn load() -> serde_json::Value {
     if let Some(m) = module.and_then(|r| pick(r, "Module.dll")) {
         files.push(m);
     }
-    if let Some(e) = emulator {
-        if let Some(f) = pick(e, "RobloxPlayerBeta.dll") {
-            files.push(f);
-        }
-        if let Some(f) = pick(e, "emu.ini") {
-            files.push(f);
-        }
-    }
-    if let Some(i) = injector.and_then(|r| pick(r, "Orion.exe")) {
-        let mut entry = i;
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert("name".into(), serde_json::json!(INJECTOR_FILE));
-        }
-        files.push(entry);
+    {
+        let (bundled_sha, bundled_size) = bundled_injector();
+        files.push(serde_json::json!({
+            "name": INJECTOR_FILE,
+            "size": bundled_size,
+            "sha256": bundled_sha,
+            "url": "",
+        }));
     }
 
     serde_json::json!({
@@ -490,10 +548,10 @@ async fn load() -> serde_json::Value {
             "roblox": built,
             "url": e.get("html_url").cloned().unwrap_or(serde_json::Value::Null),
         })),
-        "injector": injector.map(|i| serde_json::json!({
-            "tag": tag_of(i),
-            "url": i.get("html_url").cloned().unwrap_or(serde_json::Value::Null),
-        })),
+        "injector": {
+            "tag": BUNDLED_INJECTOR_TAG,
+            "url": INJECTOR_URL,
+        },
         "module": module.map(|r| tag_of(r).trim_start_matches('v').to_string()),
         "files": files,
         "installed": serde_json::Value::Null,
@@ -518,7 +576,7 @@ pub async fn versions() -> serde_json::Value {
             let v = load().await;
             let files_len = v.get("files").and_then(|f| f.as_array()).map_or(0, |a| a.len());
             let has_roblox = v.get("roblox").map_or(false, |r| !r.is_null());
-            if files_len >= 5 && has_roblox {
+            if files_len >= 3 && has_roblox {
                 *CACHE.lock().unwrap() = Some((paths::now_ms(), v.clone()));
             }
             v
@@ -877,7 +935,8 @@ fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         let label = name.to_string_lossy();
-        if label == LEGACY_BACKUP_DIR || label == DLL_BACKUP || label == DLL_EMU {
+        // Keep .bak so ensure_stock_client can restore the stock DLL from older emulator installs.
+        if label == LEGACY_BACKUP_DIR || label == DLL_EMU {
             continue;
         }
         let target = to.join(&name);
@@ -905,16 +964,6 @@ fn remove_dll(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn rename_dll(from: &Path, to: &Path) -> Result<(), String> {
-    if !from.is_file() {
-        return Err(format!("{} is missing. Reinstall files in Settings.", file_label(from)));
-    }
-    if to.exists() {
-        remove_dll(to)?;
-    }
-    std::fs::rename(from, to).map_err(|_| dll_in_use(file_label(from)))
-}
-
 fn copy_dll(from: &Path, to: &Path) -> Result<(), String> {
     if !from.is_file() {
         return Err(format!("{} is missing. Reinstall files in Settings.", file_label(from)));
@@ -933,212 +982,47 @@ fn legacy_stock_dll(hash: &str, emulator: &Path) -> Option<PathBuf> {
     (path.is_file() && !emulate_matches(&path, emulator)).then_some(path)
 }
 
-/// Puts the installed folder into the emulator state: active emulator DLL and
-/// the stock DLL saved as RobloxPlayerBeta.dll.bak.
-fn prepare_install_dll(dir: &Path, emulator_src: &Path, hash: &str) -> Result<(), String> {
+/// Makes sure the client folder uses the stock RobloxPlayerBeta.dll.
+/// Older versions may have left the emulator DLL active with the stock copy saved as .bak.
+pub fn ensure_stock_client(dir: &Path, hash: &str) -> Result<(), String> {
     let active = dir.join("RobloxPlayerBeta.dll");
     let backup = dir.join(DLL_BACKUP);
     let saved = dir.join(DLL_EMU);
-    let legacy_backup = dir.join(LEGACY_BACKUP_DIR).join("RobloxPlayerBeta.dll");
-    if backup.is_file() && same_file(&backup, emulator_src) {
-        remove_dll(&backup)?;
-    }
-    if !backup.is_file() {
-        if legacy_backup.is_file() && !same_file(&legacy_backup, emulator_src) {
-            std::fs::copy(&legacy_backup, &backup).map_err(|_| dll_in_use(DLL_BACKUP))?;
-        } else if active.is_file() && !same_file(&active, emulator_src) {
-            rename_dll(&active, &backup)?;
-        } else if let Some(legacy) = legacy_stock_dll(hash, emulator_src) {
-            std::fs::copy(&legacy, &backup).map_err(|_| dll_in_use(DLL_BACKUP))?;
-        } else {
-            return Err(
-                "The original RobloxPlayerBeta.dll is missing. Pick the Roblox folder again or restore Roblox."
-                    .into(),
-            );
-        }
-    }
-    if saved.exists() {
-        remove_dll(&saved)?;
-    }
-    copy_dll(emulator_src, &active)?;
-    Ok(())
-}
-
-/// Swaps the two DLL flavors inside the single client folder.
-/// Emulator state: active = emulator, .bak = stock.
-/// Injection state: active = stock, .emu = emulator.
-pub fn activate_client(dir: &Path, hash: &str, method: &str) -> Result<(), String> {
-    let active = dir.join("RobloxPlayerBeta.dll");
-    let backup = dir.join(DLL_BACKUP);
-    let saved = dir.join(DLL_EMU);
+    let legacy_dir = dir.join(LEGACY_BACKUP_DIR);
+    let legacy_backup = legacy_dir.join("RobloxPlayerBeta.dll");
     let emulator = folder().join("RobloxPlayerBeta.dll");
-    let missing = || "RobloxPlayerBeta.dll is missing. Reinstall files in Settings.".to_string();
-    match method {
-        "emulator" => {
-            if saved.is_file() {
-                if !active.is_file() {
-                    return Err(missing());
-                }
-                if emulate_matches(&active, &emulator) {
-                    // Active is already the emulator; keep the stock copy as .bak.
-                    if !backup.is_file() {
-                        if let Some(legacy) = legacy_stock_dll(hash, &emulator) {
-                            copy_dll(&legacy, &backup)?;
-                        }
-                    }
-                    remove_dll(&saved)?;
-                    return Ok(());
-                }
-                rename_dll(&active, &backup)?;
-                if let Err(e) = rename_dll(&saved, &active) {
-                    let _ = std::fs::rename(&backup, &active);
-                    return Err(e);
-                }
-                return Ok(());
-            }
-            if backup.is_file() {
-                if emulate_matches(&backup, &emulator) {
-                    // .bak is the emulator DLL, so it is not a valid stock copy.
-                    if active.is_file() && !emulate_matches(&active, &emulator) {
-                        rename_dll(&active, &backup)?;
-                        copy_dll(&emulator, &active)?;
-                        return Ok(());
-                    }
-                    let Some(legacy) = legacy_stock_dll(hash, &emulator) else {
-                        return Err(
-                            "The stock RobloxPlayerBeta.dll is missing. Reinstall files in Settings."
-                                .into(),
-                        );
-                    };
-                    copy_dll(&legacy, &backup)?;
-                    copy_dll(&emulator, &active)?;
-                    return Ok(());
-                }
-                if !active.is_file() || !emulate_matches(&active, &emulator) {
-                    copy_dll(&emulator, &active)?;
-                }
-                return Ok(());
-            }
-            if !active.is_file() {
-                return Err(missing());
-            }
-            if emulate_matches(&active, &emulator) {
-                if let Some(legacy) = legacy_stock_dll(hash, &emulator) {
-                    copy_dll(&legacy, &backup)?;
-                }
-                return Ok(());
-            }
-            rename_dll(&active, &backup)?;
-            if let Err(e) = copy_dll(&emulator, &active) {
-                let _ = std::fs::rename(&backup, &active);
-                return Err(e);
-            }
-            Ok(())
+    let source = [backup.clone(), legacy_backup]
+        .into_iter()
+        .find(|p| p.is_file() && !emulate_matches(p, &emulator));
+    if let Some(source) = source {
+        if !active.is_file() || !same_file(&active, &source) {
+            remove_dll(&active)?;
+            std::fs::copy(&source, &active).map_err(|_| dll_in_use("RobloxPlayerBeta.dll"))?;
         }
-        "injection" => {
-            if saved.is_file() {
-                if !active.is_file() {
-                    return Err(missing());
-                }
-                if !emulate_matches(&active, &emulator) {
-                    return Ok(());
-                }
-                // Active is still the emulator: recover the stock copy.
-                if backup.is_file() && !emulate_matches(&backup, &emulator) {
-                    remove_dll(&saved)?;
-                    rename_dll(&active, &saved)?;
-                    if let Err(e) = rename_dll(&backup, &active) {
-                        let _ = std::fs::rename(&saved, &active);
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                let Some(legacy) = legacy_stock_dll(hash, &emulator) else {
-                    return Err(
-                        "The stock RobloxPlayerBeta.dll is missing. Reinstall files in Settings."
-                            .into(),
-                    );
-                };
-                remove_dll(&saved)?;
-                rename_dll(&active, &saved)?;
-                if let Err(e) = copy_dll(&legacy, &active) {
-                    let _ = std::fs::rename(&saved, &active);
-                    return Err(e);
-                }
-                return Ok(());
-            }
-            if backup.is_file() {
-                if emulate_matches(&backup, &emulator) {
-                    if active.is_file() && !emulate_matches(&active, &emulator) {
-                        remove_dll(&backup)?;
-                        copy_dll(&emulator, &saved)?;
-                        return Ok(());
-                    }
-                    let Some(legacy) = legacy_stock_dll(hash, &emulator) else {
-                        return Err(
-                            "The stock RobloxPlayerBeta.dll is missing. Reinstall files in Settings."
-                                .into(),
-                        );
-                    };
-                    copy_dll(&emulator, &saved)?;
-                    if active.is_file() {
-                        remove_dll(&active)?;
-                    }
-                    copy_dll(&legacy, &active)?;
-                    remove_dll(&backup)?;
-                    return Ok(());
-                }
-                if !active.is_file() {
-                    rename_dll(&backup, &active)?;
-                    copy_dll(&emulator, &saved)?;
-                    return Ok(());
-                }
-                if emulate_matches(&active, &emulator) {
-                    rename_dll(&active, &saved)?;
-                    if let Err(e) = rename_dll(&backup, &active) {
-                        let _ = std::fs::rename(&saved, &active);
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                // Active is already stock; the backup is a duplicate.
-                copy_dll(&emulator, &saved)?;
-                remove_dll(&backup)?;
-                return Ok(());
-            }
-            if !active.is_file() {
-                return Err(missing());
-            }
-            if emulate_matches(&active, &emulator) {
-                let Some(legacy) = legacy_stock_dll(hash, &emulator) else {
-                    return Err(
-                        "The stock RobloxPlayerBeta.dll is missing. Reinstall files in Settings."
-                            .into(),
-                    );
-                };
-                rename_dll(&active, &saved)?;
-                if let Err(e) = copy_dll(&legacy, &active) {
-                    let _ = std::fs::rename(&saved, &active);
-                    return Err(e);
-                }
-                return Ok(());
-            }
-            copy_dll(&emulator, &saved)?;
-            Ok(())
+    } else if !active.is_file() || emulate_matches(&active, &emulator) {
+        let Some(stock) = legacy_stock_dll(hash, &emulator) else {
+            let message = if active.is_file() {
+                "The original RobloxPlayerBeta.dll is missing. Reinstall Roblox or pick the Roblox folder again."
+            } else {
+                "RobloxPlayerBeta.dll is missing. Pick the Roblox folder again or restore Roblox."
+            };
+            return Err(message.into());
+        };
+        if active.is_file() {
+            remove_dll(&active)?;
         }
-        _ => Err("Unknown launch method".into()),
+        copy_dll(&stock, &active)?;
     }
-}
-
-/// Applies the selected exploit method to the installed client folder immediately.
-pub fn set_method(method: &str) -> Result<(), String> {
-    if method != "emulator" && method != "injection" {
-        return Err("Unknown launch method".into());
+    if backup.is_file() {
+        let _ = std::fs::remove_file(&backup);
     }
-    let Some((hash, dir)) = active_client() else {
-        return Ok(());
-    };
-    activate_client(&dir, &hash, method)
+    if saved.is_file() {
+        let _ = std::fs::remove_file(&saved);
+    }
+    if legacy_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&legacy_dir);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1523,15 +1407,15 @@ impl Reporter {
 
 /// Downloads what is missing or out of date and puts it together. Nothing is run or loaded.
 pub async fn install(app: AppHandle) -> Result<(), String> {
-    install_inner(app, false, None).await
+    install_inner(app, false).await
 }
 
 /// Re-downloads every Orion file and rebuilds Orion's client copies.
-pub async fn reinstall(app: AppHandle, method: Option<String>) -> Result<(), String> {
-    install_inner(app, true, method.as_deref()).await
+pub async fn reinstall(app: AppHandle) -> Result<(), String> {
+    install_inner(app, true).await
 }
 
-async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Result<(), String> {
+async fn install_inner(app: AppHandle, fresh: bool) -> Result<(), String> {
     let v = versions().await;
     let files = v.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
     let module = v.get("module").and_then(|m| m.as_str()).map(String::from);
@@ -1567,7 +1451,7 @@ async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Res
     ) else {
         return Err("The downloads could not be found. Check your connection and try again.".into());
     };
-    if files.len() < 5 {
+    if files.len() < 3 {
         return Err("The downloads could not be found. Check your connection and try again.".into());
     }
 
@@ -1596,7 +1480,10 @@ async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Res
                 })
             } else if name == INJECTOR_FILE {
                 have.as_ref().map_or(false, |h| {
-                    h.injector_sha == injector_sha && folder().join(INJECTOR_FILE).exists()
+                    h.injector == injector
+                        && h.injector_sha == injector_sha
+                        && file_sha256(&folder().join(INJECTOR_FILE)).as_deref()
+                            == Some(injector_sha.as_str())
                 })
             } else {
                 let sha = f.get("sha256").and_then(|s| s.as_str()).unwrap_or("");
@@ -1638,6 +1525,19 @@ async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Res
             .await?;
             continue;
         }
+        if name == INJECTOR_FILE {
+            let rep = reporter.clone();
+            let total = sizes[i];
+            let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                ensure_injector()?;
+                rep.report(i, total);
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            result?;
+            continue;
+        }
         let url = f.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
         let sha = f.get("sha256").and_then(|s| s.as_str()).unwrap_or("").to_string();
         let path = folder().join(&name);
@@ -1658,29 +1558,14 @@ async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Res
         result?;
     }
 
-    for f in files.iter().skip(1) {
-        let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
-        let placed = target.join(name);
-        // emu.ini holds settings, so one that is already there stays.
-        if name == "emu.ini" && placed.exists() {
-            continue;
+    ensure_stock_client(&target, &client_hash)?;
+    // Older versions copied these into the Roblox folder for the emulator; the injector reads them from Orion's bin folder.
+    for legacy in ["Module.dll", "emu.ini", INJECTOR_FILE] {
+        let path = target.join(legacy);
+        if path.is_file() {
+            std::fs::remove_file(&path)
+                .map_err(|_| format!("{legacy} is in use. Close Roblox and try again."))?;
         }
-        let src = folder().join(name);
-        if !src.exists() {
-            return Err(format!(
-                "{name} was removed right after the download, most likely by your antivirus"
-            ));
-        }
-        if name == "RobloxPlayerBeta.dll" {
-            prepare_install_dll(&target, &src, &client_hash)?;
-            continue;
-        }
-        if placed.exists() {
-            std::fs::remove_file(&placed)
-                .map_err(|_| format!("{name} is in use. Close Roblox and try again."))?;
-        }
-        std::fs::copy(&src, &placed)
-            .map_err(|_| format!("{name} is in use. Close Roblox and try again."))?;
     }
 
     let mut file_map = serde_json::Map::new();
@@ -1710,10 +1595,14 @@ async fn install_inner(app: AppHandle, fresh: bool, method: Option<&str>) -> Res
         let _ = std::fs::remove_dir_all(&own_copy);
     }
     let _ = std::fs::remove_dir_all(paths::stock_client(&client_hash));
-    let _ = ensure_compat(&target.join("RobloxPlayerBeta.exe"));
-    if let Some(method) = method {
-        activate_client(&target, &client_hash, method)?;
+    // The injector does not need the emulator DLL or its settings.
+    for legacy in ["RobloxPlayerBeta.dll", "emu.ini"] {
+        let path = folder().join(legacy);
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
     }
+    let _ = ensure_compat(&target.join("RobloxPlayerBeta.exe"));
     Ok(())
 }
 

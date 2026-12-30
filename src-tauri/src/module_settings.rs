@@ -1077,21 +1077,3 @@ pub async fn blocklist_set(pid: Option<u32>, payload: &Value) -> Result<Value, S
     let fresh = load_blocklist_local();
     Ok(local_blocklist_json(&fresh))
 }
-
-// ---- Emulator --------------------------------------------------------------
-
-pub async fn emulator_state(pid: Option<u32>) -> Value {
-    if !roblox::bridge_attached(pid) {
-        return json!({ "attached": false });
-    }
-    roblox::bridge_call(pid, "emulator.state", json!({}), 4000)
-        .await
-        .unwrap_or_else(|_| json!({ "attached": false }))
-}
-
-pub async fn emulator_action(pid: Option<u32>, method: &str, params: Value) -> Result<Value, String> {
-    if !roblox::bridge_attached(pid) {
-        return Err("Emulator not attached".into());
-    }
-    roblox::bridge_call(pid, method, params, 5000).await
-}
