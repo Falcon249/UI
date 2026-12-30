@@ -2,8 +2,8 @@ import { create } from 'zustand';
 import { persist, type PersistStorage } from 'zustand/middleware';
 import { cleanName, fileName, message, sleep, uid } from './format';
 import {
-  host, SAVEINSTANCE_DEFAULTS, type AutoExecList, type Blocker, type BlocklistState, type ClientState, type EmulatorState,
-  type ExploitMethod, type Game, type Gate, type Gates, type ModuleSettings, type ModuleSnapshot, type ModuleTheme,
+  host, SAVEINSTANCE_DEFAULTS, type AutoExecList, type Blocker, type BlocklistState, type ClientState,
+  type Game, type Gate, type Gates, type ModuleSettings, type ModuleSnapshot, type ModuleTheme,
   type RobloxUser, type SaveInstanceConfig, type UpdateInfo, type Versions,
 } from './host';
 import { sampleFiles } from './sample';
@@ -40,7 +40,6 @@ export const DEFAULT_SETTINGS = {
   bracketColors: true,
   wordWrap: false,
   // Execution
-  exploitMethod: 'emulator' as ExploitMethod,
   clearOnRun: false,
   confirmDetach: true,
   // Console
@@ -66,6 +65,12 @@ export const DEFAULT_SETTINGS = {
   sameServer: true,
 };
 export type Settings = typeof DEFAULT_SETTINGS;
+/** Older versions stored an exploit method switch; injection is the only method now. */
+const cleanSettings = (saved: Partial<Settings> | undefined): Settings => {
+  const settings = { ...DEFAULT_SETTINGS, ...saved } as Settings & { exploitMethod?: unknown };
+  delete settings.exploitMethod;
+  return settings;
+};
 
 interface Saved {
   settings: Settings;
@@ -86,6 +91,7 @@ interface Live {
   client: Client | null;
   /** A client that was let go on purpose, so it is not picked up again by itself. */
   detached: number | null;
+  attaching: boolean;
   launch: { target: LaunchTarget; steps: string[]; step: number; error?: string; blocked?: Blocker } | null;
   confirm: { title: string; body: string; action: string; run: () => void } | null;
   palette: boolean;
@@ -100,7 +106,6 @@ interface Live {
   saveInstance: SaveInstanceConfig;
   autoExec: AutoExecList | null;
   blocklist: BlocklistState | null;
-  emulator: EmulatorState | null;
   updateInfo: UpdateInfo | null;
   reinstall: { started: number; received: number[] } | null;
 }
@@ -150,6 +155,7 @@ export const useStore = create<State>()(
       hubQuery: { text: '' },
       client: null,
       detached: null,
+      attaching: false,
       launch: null,
       confirm: null,
       palette: false,
@@ -163,7 +169,6 @@ export const useStore = create<State>()(
       saveInstance: SAVEINSTANCE_DEFAULTS,
       autoExec: null,
       blocklist: null,
-      emulator: null,
       updateInfo: null,
       reinstall: null,
     }),
@@ -173,7 +178,7 @@ export const useStore = create<State>()(
       storage,
       migrate: (persisted) => {
         const s = (persisted ?? {}) as Partial<Saved>;
-        const settings = { ...DEFAULT_SETTINGS, ...s.settings, glass: false };
+        const settings = { ...cleanSettings(s.settings), glass: false };
         return { ...s, settings, recents: [], activity: [] } as Saved;
       },
       partialize: ({ settings, files, tabs, activeTab, recents, activity, accounts, savedScripts, games }): Saved => ({
@@ -181,7 +186,7 @@ export const useStore = create<State>()(
       }),
       merge: (saved, initial) => {
         const s = (saved ?? {}) as Partial<Saved>;
-        const settings = { ...DEFAULT_SETTINGS, ...s.settings };
+        const settings = cleanSettings(s.settings);
         return { ...initial, ...s, settings, page: settings.startPage };
       },
     },
@@ -196,14 +201,6 @@ export const go = (page: Page) => set({ page });
 export const openSettings = (settingsSection: string) => set({ page: 'settings', settingsSection });
 export const findScripts = (hubQuery: State['hubQuery']) => set({ page: 'scripts', hubQuery });
 export const change = (patch: Partial<Settings>) => set((s) => ({ settings: { ...s.settings, ...patch } }));
-export async function setExploitMethod(method: ExploitMethod) {
-  change({ exploitMethod: method });
-  try {
-    await host.setMethod(method);
-  } catch (e) {
-    fail(e);
-  }
-}
 
 export const hasScene = (s: Settings) => s.wallpaper !== 'none' || s.backdrop !== 'none';
 
@@ -372,7 +369,7 @@ export function watchClient() {
     if (answer === undefined && ++misses < 8) return;
     misses = 0;
     if (!answer) {
-      set({ client: null, module: null, emulator: null });
+      set({ client: null, module: null });
       void loadModuleState();
       return print('info', answer === null ? 'Roblox was closed.' : 'Roblox stopped answering.');
     }
@@ -415,21 +412,13 @@ function waitAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/** Starts Roblox only. Injecting and attaching happen separately through Attach. */
 export async function launch(target: LaunchTarget = {}, close: number[] = []) {
-  if (get().launch) return;
+  if (get().launch || get().attaching) return;
   flushDraft();
   const controller = (launching = new AbortController());
   const { signal } = controller;
-  const method = get().settings.exploitMethod;
-  const steps = [
-    'Starting Roblox',
-    ...(method === 'injection' ? ['Injecting the module'] : []),
-    'Connecting to the module',
-    ...(target.placeId ? ['Joining the game'] : []),
-  ];
-  const connectStep = method === 'injection' ? 2 : 1;
-  // The dialog can be put away while Roblox is still joining.
-  const at = (step: number) => set((s) => (s.launch?.target === target ? { launch: { target, steps, step } } : {}));
+  const steps = ['Starting Roblox'];
   set({ launch: { target, steps, step: 0 } });
   let started = 0;
   try {
@@ -437,7 +426,6 @@ export async function launch(target: LaunchTarget = {}, close: number[] = []) {
     const again = !!client?.universeId && client.universeId === target.universeId;
     const startPromise = host.launchClient({
       close,
-      method,
       placeId: target.placeId,
       jobId: again && settings.sameServer ? client.jobId : undefined,
       replace: target.placeId ? client?.pid : undefined,
@@ -456,43 +444,13 @@ export async function launch(target: LaunchTarget = {}, close: number[] = []) {
       const { blocked } = start;
       return set((s) => (s.launch?.target === target ? { launch: { target, steps, step: 0, blocked } } : {}));
     }
-    const { pid, at: since } = start;
-    started = pid;
+    started = start.pid;
     signal.throwIfAborted();
-    at(1);
-    if (method === 'injection') {
-      await waitAbort(host.injectClient(pid), signal);
-      signal.throwIfAborted();
-      at(2);
-    }
-
-    let found: ClientState | null = null;
-    let gone = 0;
-    for (const end = Date.now() + 45_000; !found; ) {
-      await sleep(400, signal);
-      found = await waitAbort(host.findClient({ after: since }), signal);
-      if (found) break;
-      if (!(await waitAbort(host.clientRunning(pid), signal)) && ++gone > 15) {
-        // Roblox can hand over to a client that was already open.
-        found = await waitAbort(host.findClient({}), signal);
-        if (!found) throw new Error('Roblox closed before the Orion module connected. Check that your antivirus did not remove Module.dll.');
-      } else if (Date.now() > end) throw new Error('Roblox is open, but the Orion module did not connect. Check that your antivirus did not remove Module.dll.');
-    }
-    signal.throwIfAborted();
-    const { pid: attached } = found;
-    attach(found);
-    at(connectStep + 1);
-
-    if (target.placeId) {
-      for (const end = Date.now() + 120_000; !get().client?.ready; await sleep(300, signal)) {
-        if (get().client?.pid !== attached) throw new Error('Roblox closed before it joined the game.');
-        if (Date.now() > end) throw new Error('Roblox is open but has not joined the game. If it asks you to sign in, do that and join again.');
-      }
-      at(connectStep + 2);
-    }
+    toast('Roblox started');
+    print('info', 'Started Roblox. Attach when it has loaded.');
+    set({ launch: null });
   } catch (e) {
     if (signal.aborted) {
-      if (method === 'injection' && started) host.cancelInject(started).catch(() => {});
       if (started) host.closeClient(started).catch(() => {});
       return set({ launch: null });
     }
@@ -501,13 +459,36 @@ export async function launch(target: LaunchTarget = {}, close: number[] = []) {
     if (launching === controller) launching = null;
   }
 }
-export const launchReady = (l: State['launch']) => !!l && l.step >= l.steps.length;
 export const cancelLaunch = () => launching?.abort();
 export const closeLaunch = () => set({ launch: null });
 
+/** Injects Module.dll into a Roblox client that is already running, then attaches to it. */
+export async function attachRunning() {
+  if (get().attaching || get().launch) return;
+  flushDraft();
+  set({ attaching: true });
+  try {
+    const { pid } = await host.attachClient();
+    let found: ClientState | null = null;
+    for (const end = Date.now() + 45_000; !found; ) {
+      found = await host.findClient({ pid });
+      if (found) break;
+      if (!(await host.clientRunning(pid))) throw new Error('Roblox closed before the Orion module connected.');
+      if (Date.now() > end) throw new Error('Roblox is open, but the Orion module did not connect. Check that your antivirus did not remove Module.dll.');
+      await sleep(400);
+    }
+    attach(found);
+    toast('Attached to Roblox');
+  } catch (e) {
+    fail(e);
+  } finally {
+    set({ attaching: false });
+  }
+}
+
 export function detach() {
   const run = () => {
-    set((s) => ({ detached: s.client?.pid ?? null, client: null, module: null, emulator: null }));
+    set((s) => ({ detached: s.client?.pid ?? null, client: null, module: null }));
     print('info', 'Detached. Roblox stays open.');
     void loadModuleState();
   };
@@ -560,7 +541,7 @@ export async function loadGames(ids: number[]) {
   set((s) => ({ games: { ...s.games, ...Object.fromEntries(games.map((g) => [g.universeId, g])) } }));
 }
 
-/** The live Roblox version and the newest Module and Emulator. Keeps the last answer when offline. */
+/** The live Roblox version and the newest Module and Injector. Keeps the last answer when offline. */
 export const loadVersions = () => host.versions().then((versions) => set({ versions }), () => {});
 
 /** Re-downloads every Orion file while reporting progress for the settings panel. */
@@ -572,7 +553,7 @@ export async function reinstallFiles() {
     set((s) => (s.reinstall ? { reinstall: { ...s.reinstall, received } } : {}));
   });
   try {
-    await host.reinstall(get().settings.exploitMethod);
+    await host.reinstall();
     toast('Orion files reinstalled');
     await loadVersions();
   } catch (e) {
@@ -698,24 +679,6 @@ export function toggleBlock(entry: BlocklistState['services'][number], kind: 'se
     set({ blocklist: before });
     fail(e);
   });
-}
-
-export const loadEmulator = () =>
-  host.emulatorState(attachedPid()).then((emulator) => set({ emulator }), () => {});
-export function setEmulatorFlag(flag: { name: string; value: number }, on: boolean) {
-  const pid = get().client?.pid;
-  if (!pid) return;
-  host.emulatorSetFlag(pid, flag.name, on ? 1 : 0).then(() => loadEmulator(), fail);
-}
-export function emulatorConsole(open: 0 | 1) {
-  const pid = get().client?.pid;
-  if (!pid) return;
-  host.emulatorConsole(pid, open).then(() => loadEmulator(), fail);
-}
-export function emulatorSeed(profile: string) {
-  const pid = get().client?.pid;
-  if (!pid) return;
-  host.emulatorSeed(pid, profile).then(() => { toast('HWID profile applied'); void loadEmulator(); }, fail);
 }
 
 export function updaterCheck() {

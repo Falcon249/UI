@@ -1015,6 +1015,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.run-attach {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 10px;
+  box-shadow: inset 1px 0 0 var(--edge);
+  color: var(--muted);
+  font-weight: 550;
+  transition: color 0.16s, background 0.16s;
+}
+.run-attach:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  color: var(--text);
+}
+.run-attach:disabled {
+  opacity: 0.55;
+}
 .run-go {
   padding: 0 15px 0 12px;
   background: var(--accent);

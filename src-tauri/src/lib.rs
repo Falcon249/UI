@@ -301,17 +301,11 @@ async fn orion(app: AppHandle, channel: String, payload: Option<Value>) -> Resul
             Ok(Value::Null)
         }
         "install:reinstall" => {
-            let method = p.get("method").and_then(|v| v.as_str()).map(String::from);
-            updates::reinstall(app.clone(), method).await?;
+            updates::reinstall(app.clone()).await?;
             Ok(Value::Null)
         }
         "install:delete" => {
             updates::delete_files()?;
-            Ok(Value::Null)
-        }
-        "install:method" => {
-            let method = p.get("method").and_then(|v| v.as_str()).unwrap_or("");
-            updates::set_method(method)?;
             Ok(Value::Null)
         }
         "install:cancel" => {
@@ -331,6 +325,7 @@ async fn orion(app: AppHandle, channel: String, payload: Option<Value>) -> Resul
             roblox::cancel_inject(p.as_u64().unwrap_or(0) as u32);
             Ok(Value::Null)
         }
+        "client:attach" => roblox::attach(&p).await,
         "client:find" => roblox::find_client(&p).await,
         "client:running" => Ok(json!(roblox::running(p.as_u64().unwrap_or(0) as u32))),
         "client:close" => {
@@ -385,34 +380,6 @@ async fn orion(app: AppHandle, channel: String, payload: Option<Value>) -> Resul
         "autoexec:read" => module_settings::autoexec_read(pid_of(&p), &p).await,
         "blocklist:get" => Ok(module_settings::blocklist_get(pid_of(&p)).await),
         "blocklist:set" => module_settings::blocklist_set(pid_of(&p), &p).await,
-        "emulator:state" => Ok(module_settings::emulator_state(pid_of(&p)).await),
-        "emulator:setflag" => {
-            module_settings::emulator_action(
-                pid_of(&p),
-                "emulator.setflag",
-                json!({
-                    "name": p.get("name").cloned().unwrap_or(Value::Null),
-                    "value": p.get("value").cloned().unwrap_or(json!(0)),
-                }),
-            )
-            .await
-        }
-        "emulator:console" => {
-            module_settings::emulator_action(
-                pid_of(&p),
-                "emulator.console",
-                json!({ "open": p.get("open").cloned().unwrap_or(json!(1)) }),
-            )
-            .await
-        }
-        "emulator:seed" => {
-            module_settings::emulator_action(
-                pid_of(&p),
-                "emulator.seed",
-                json!({ "profile": p.get("profile").cloned().unwrap_or(json!("")) }),
-            )
-            .await
-        }
         "updater:check" => module_settings::updater_check(pid_of(&p)).await,
         "updater:trigger" => {
             let apply = p.get("apply").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -425,6 +392,7 @@ async fn orion(app: AppHandle, channel: String, payload: Option<Value>) -> Resul
 pub fn run() {
     tauri::Builder::default()
         .setup(|_app| {
+            updates::sync_injector();
             discord::init();
             Ok(())
         })

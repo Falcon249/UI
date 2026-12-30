@@ -125,6 +125,41 @@ pub fn alive(_pid: u32) -> bool {
 fn kill(_pid: u32) {}
 
 #[cfg(windows)]
+fn roblox_pids() -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut out = Vec::new();
+    unsafe {
+        let mut ok = Process32FirstW(snapshot, &mut entry);
+        while ok != 0 {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.eq_ignore_ascii_case("RobloxPlayerBeta.exe") && alive(entry.th32ProcessID) {
+                out.push(entry.th32ProcessID);
+            }
+            ok = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    out.sort_unstable();
+    out.reverse();
+    out
+}
+
+#[cfg(not(windows))]
+fn roblox_pids() -> Vec<u32> {
+    Vec::new()
+}
+
+#[cfg(windows)]
 fn module_loaded(pid: u32, name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -369,6 +404,7 @@ pub async fn inject(p: &Value) -> Result<Value, String> {
     if !injector.exists() || !dll.exists() {
         return Err("The injector is not installed yet. Install or update Orion from Overview on Home.".into());
     }
+    updates::ensure_injector()?;
     let lease = begin_inject(pid);
     let token = lease.0;
     // An elevated Roblox cannot be inspected from here, so wait for its window instead of its DLLs.
@@ -413,6 +449,34 @@ pub async fn inject(p: &Value) -> Result<Value, String> {
         return Err("Aborted".into());
     }
     result.map(|_| json!({ "pid": pid }))
+}
+
+/// Injects into a running Roblox client, or returns one that already has the module attached.
+pub async fn attach(_p: &Value) -> Result<Value, String> {
+    let pids = roblox_pids();
+    if pids.is_empty() {
+        return Err("Roblox is not running. Open Roblox and join a game, then click Attach.".into());
+    }
+    let mut bridged: Vec<u32> = registered(0).into_iter().map(|r| r.bridge.pid).collect();
+    {
+        let known = KNOWN.lock().unwrap();
+        for &pid in known.keys() {
+            if alive(pid) && !bridged.contains(&pid) {
+                bridged.push(pid);
+            }
+        }
+    }
+    let target = pids
+        .iter()
+        .copied()
+        .find(|pid| !bridged.contains(pid))
+        .unwrap_or(pids[0]);
+    let at = paths::now_ms();
+    if bridged.contains(&target) {
+        return Ok(json!({ "pid": target, "at": at, "already": true }));
+    }
+    inject(&json!({ "pid": target })).await?;
+    Ok(json!({ "pid": target, "at": at }))
 }
 
 enum AskError {
@@ -597,9 +661,10 @@ pub async fn find_client(p: &Value) -> Result<Value, String> {
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_u64().map(|n| n as u32)).collect())
         .unwrap_or_default();
+    let pid = p.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32);
     let candidates: Vec<Reg> = registered(after)
         .into_iter()
-        .filter(|r| !skip.contains(&r.bridge.pid))
+        .filter(|r| !skip.contains(&r.bridge.pid) && pid.map_or(true, |want| r.bridge.pid == want))
         .collect();
     for reg in candidates {
         match state_of(&reg.bridge).await {
@@ -738,8 +803,6 @@ struct LaunchArgs {
     replace: Option<u32>,
     #[serde(default)]
     close: Option<Vec<u32>>,
-    #[serde(default)]
-    method: Option<String>,
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -771,23 +834,11 @@ pub async fn launch(p: &Value) -> Result<Value, String> {
         return Ok(json!({ "blocked": blocked }));
     }
 
-    let method = args.method.as_deref().unwrap_or("emulator");
-    let injection = match method {
-        "emulator" => false,
-        "injection" => true,
-        _ => return Err("Unknown launch method".into()),
-    };
     let at = paths::now_ms();
-    updates::activate_client(&dir, &client_hash, method)?;
-    if injection && !updates::stock_dll_active(&dir) {
+    updates::ensure_stock_client(&dir, &client_hash)?;
+    if !updates::stock_dll_active(&dir) {
         return Err(
             "The stock RobloxPlayerBeta.dll could not be prepared for injection. Reinstall files in Settings."
-                .into(),
-        );
-    }
-    if !injection && !updates::emulator_dll_active(&dir) {
-        return Err(
-            "The emulator RobloxPlayerBeta.dll could not be prepared. Reinstall files in Settings."
                 .into(),
         );
     }

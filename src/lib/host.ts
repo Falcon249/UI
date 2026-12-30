@@ -35,7 +35,6 @@ export interface RobloxUser {
 }
 
 export interface InstallFile { name: string; size: number; sha256: string; url: string }
-export type ExploitMethod = 'emulator' | 'injection';
 /** A Roblox build found on this PC, from Roblox itself or a launcher. */
 export interface RobloxInstall { name: string; launcher: string; path: string; version: string; manual: boolean }
 /** `client` is the folder name of the Roblox copy, empty while there is none. */
@@ -47,7 +46,7 @@ export interface Versions {
   module: string | null;
   emulator: { tag: string; roblox: string; url: string } | null;
   injector: { tag: string; url: string } | null;
-  /** The Roblox build the emulator is made for. */
+  /** The Roblox build Orion's injector patches. */
   client: { hash: string; version: string } | null;
   /** Everything the installer fetches, Roblox first. */
   files: InstallFile[];
@@ -90,7 +89,6 @@ export interface ModuleState {
   self: ModuleSelf;
   settings: ModuleSettings;
   update: ModuleUpdate;
-  emulatorAttached: boolean;
 }
 export interface McpInfo { running: boolean; port: number; url: string; command: string }
 /** Mirrors the module bridge `state` response; the module may be absent. */
@@ -186,16 +184,6 @@ export interface BlocklistState {
   functions: BlocklistEntry[];
 }
 
-export interface EmulatorFlag { name: string; mask: number; effect: string; note: string; value: number }
-export interface EmulatorState {
-  attached: boolean;
-  build?: string;
-  flags?: EmulatorFlag[];
-  seed?: number;
-  moduleStatus?: string;
-  status?: string;
-  console?: number;
-}
 export type UpdateInfo = Partial<ModuleUpdate> & Pick<ModuleUpdate, 'message' | 'available' | 'updating'>;
 
 /** Swaps the window between the setup flow and the app; the shell persists state. */
@@ -216,15 +204,13 @@ export const host = {
   pickRobloxFolder: () => call<string | null>('roblox:pick'),
   /** Go back to auto-detecting Roblox installations. */
   clearRobloxFolder: () => call<void>('roblox:source-clear'),
-  /** Puts the original Roblox DLL back from .bak and removes Orion files from the selected folder. */
+  /** Puts the stock Roblox DLL back if an older emulator install changed it and removes Orion files from the selected folder. */
   restoreRoblox: () => call<number>('roblox:restore'),
   install: () => call<void>('install:start'),
   /** Downloads every Orion file again and rebuilds Orion's client copies. */
-  reinstall: (method?: ExploitMethod) => call<void>('install:reinstall', { method }),
+  reinstall: () => call<void>('install:reinstall'),
   /** Removes downloaded Orion files and Orion's client copies. */
   deleteFiles: () => call<void>('install:delete'),
-  /** Swaps the emulator and stock DLLs in the installed Roblox folder. */
-  setMethod: (method: ExploitMethod) => call<void>('install:method', { method }),
   cancelInstall: () => call<void>('install:cancel'),
   /** Bytes received per file, in the order of Versions.files. */
   onInstallProgress: subscribed<number[]>('install-progress'),
@@ -232,13 +218,15 @@ export const host = {
   gates: () => call<Gates>('gates:get'),
   setGate: (gate: Gate, on: boolean) => call<void>('gates:set', { gate, on }),
   /** Starts Orion's Roblox copy. `replace` is closed first if it is Orion's, `close` in any case. */
-  launchClient: (p: { placeId?: number; jobId?: string; replace?: number; close?: number[]; method: ExploitMethod }) =>
+  launchClient: (p: { placeId?: number; jobId?: string; replace?: number; close?: number[] }) =>
     call<{ pid: number; at: number; blocked?: undefined } | { blocked: Blocker }>('client:launch', p),
   /** Injects Module.dll into the stock client Orion just started. */
   injectClient: (pid: number) => call<{ pid: number }>('client:inject', { pid }),
   cancelInject: (pid: number) => call<void>('client:inject-cancel', pid),
-  /** The newest client with a working module. */
-  findClient: (p: { after?: number; skip?: number[] }) => call<ClientState | null>('client:find', p),
+  /** Injects Module.dll into a running Roblox client, or returns one that is already attached. */
+  attachClient: () => call<{ pid: number; at: number }>('client:attach'),
+  /** The newest client with a working module, optionally for one process only. */
+  findClient: (p: { after?: number; skip?: number[]; pid?: number }) => call<ClientState | null>('client:find', p),
   clientRunning: (pid: number) => call<boolean>('client:running', pid),
   /** Only closes a client Orion started. */
   closeClient: (pid: number) => call<void>('client:close', pid),
@@ -282,11 +270,6 @@ export const host = {
   blocklistGet: (pid?: number) => call<BlocklistState>('blocklist:get', { pid }),
   blocklistSet: (pid: number | undefined, kind: 'function' | 'service', name: string, blocked: boolean) =>
     call<BlocklistState>('blocklist:set', { pid, kind, name, blocked }),
-  emulatorState: (pid?: number) => call<EmulatorState>('emulator:state', { pid }),
-  emulatorSetFlag: (pid: number, name: string, value: number) =>
-    call<{ result: unknown }>('emulator:setflag', { pid, name, value }),
-  emulatorConsole: (pid: number, open: 0 | 1) => call<{ result: number; pending?: boolean }>('emulator:console', { pid, open }),
-  emulatorSeed: (pid: number, profile: string) => call<{ result: unknown }>('emulator:seed', { pid, profile }),
   updaterCheck: (pid?: number) => call<UpdateInfo>('updater:check', { pid }),
   updaterTrigger: (pid: number, apply: boolean) => call<UpdateInfo>('updater:trigger', { pid, apply }),
 };

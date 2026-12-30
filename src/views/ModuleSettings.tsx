@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Button, Search, Toggle } from '../components/ui';
 import { SAVEINSTANCE_DEFAULTS, type BlocklistEntry, type SaveInstanceConfig } from '../lib/host';
 import {
-  addFile, changeSaveInstance, copy, dispatchModule, emulatorConsole, emulatorSeed, fail, flushDraft,
-  flushSaveInstance, loadAutoExec, loadBlocklist, loadEmulator, loadModuleState, loadSaveInstance, openFile, openTab,
-  openUrl, readAutoExec, saveAutoExec, setEmulatorFlag, setModuleSetting, toast, toggleAutoExec, toggleBlock,
+  addFile, changeSaveInstance, copy, dispatchModule, fail, flushDraft,
+  flushSaveInstance, loadAutoExec, loadBlocklist, loadModuleState, loadSaveInstance, openFile, openTab,
+  openUrl, readAutoExec, saveAutoExec, setModuleSetting, toast, toggleAutoExec, toggleBlock,
   unloadModule, updaterTrigger, useStore,
 } from '../lib/store';
 
@@ -16,7 +16,6 @@ const TABS = [
   { id: 'saveinstance', name: 'SaveInstance', note: 'Save place defaults, filters and performance' },
   { id: 'autoexec', name: 'Auto-Exec', note: 'Global and per-place auto-exec scripts' },
   { id: 'libraries', name: 'Libraries', note: 'Runtime library toggles' },
-  { id: 'emulator', name: 'Emulator', note: 'Emulator flags, console and HWID profile' },
   { id: 'updates', name: 'Updates', note: 'Module updates and unloading' },
   { id: 'blocklist', name: 'Blocklist', note: 'Choose which APIs and services are blocked for scripts' },
 ] as const;
@@ -61,7 +60,6 @@ function InfoCard({ title, desc, warn }: { title: string; desc: string; warn?: b
 let perfDisable3d = false;
 let perfFpsCap = 0;
 let perfCustomFps = '';
-let hwidProfile = '';
 
 export function ModuleSettings() {
   const [tab, setTab] = useState<TabId>('interface');
@@ -74,17 +72,13 @@ export function ModuleSettings() {
     if (tab === 'saveinstance') void loadSaveInstance();
     else if (tab === 'autoexec') { void loadAutoExec(); void loadModuleState(); }
     else if (tab === 'blocklist') void loadBlocklist();
-    else if (tab === 'emulator') void loadEmulator();
     else void loadModuleState();
   }, [tab, placeId, ready]);
 
-  // Refresh live emulator/update state while those tabs are open.
+  // Refresh live update state while that tab is open.
   useEffect(() => {
-    if (tab !== 'updates' && tab !== 'emulator') return;
-    const t = setInterval(() => {
-      if (tab === 'updates') void loadModuleState();
-      else void loadEmulator();
-    }, 1800);
+    if (tab !== 'updates') return;
+    const t = setInterval(() => void loadModuleState(), 1800);
     return () => clearInterval(t);
   }, [tab]);
 
@@ -109,7 +103,6 @@ export function ModuleSettings() {
         {tab === 'saveinstance' && <SaveInstanceTab />}
         {tab === 'autoexec' && <AutoExecTab />}
         {tab === 'libraries' && <LibrariesTab />}
-        {tab === 'emulator' && <EmulatorTab />}
         {tab === 'updates' && <UpdatesTab />}
         {tab === 'blocklist' && <BlocklistTab />}
       </div>
@@ -512,68 +505,6 @@ function LibrariesTab() {
         {row('oth', 'OTH library', 'Applies next inject / teleport; hookfunction stays enabled')}
         {row('raknet', 'RakNet library', 'Applies next inject / teleport; packet hooks stay off when disabled')}
         {row('net', 'Net library', 'Volt-style packet API; applies next inject / teleport; off by default')}
-      </div>
-    </>
-  );
-}
-
-// ---- Emulator --------------------------------------------------------------
-
-function EmulatorTab() {
-  const emulator = useStore((s) => s.emulator);
-  const [profile, setProfileState] = useState(hwidProfile);
-  const setProfile = (value: string) => { hwidProfile = value; setProfileState(value); };
-
-  if (!emulator?.attached) {
-    return (
-      <>
-        <h3 className="mod-label">EMULATOR</h3>
-        <div className="card mod-emu-off">
-          <strong>Emulator</strong>
-          <small>Emulator not attached</small>
-        </div>
-      </>
-    );
-  }
-
-  return (
-    <>
-      <h3 className="mod-label">EMULATOR</h3>
-      <div className="card mod-emu">
-        <div className="mod-emu-head">
-          <div>
-            <strong>Emulator</strong>
-            <small>{emulator.build || 'attached'}</small>
-          </div>
-          <span className="mod-attached"><i />Attached</span>
-        </div>
-        {(emulator.flags ?? []).map((f) => (
-          <div className="mod-emu-flag" key={f.name} title={f.note || undefined}>
-            <span>
-              {f.name}
-              {f.effect === 'next launch' && <em>next launch</em>}
-            </span>
-            <Toggle label={f.name} on={f.value > 0} onChange={(on) => setEmulatorFlag(f, on)} />
-          </div>
-        ))}
-        <div className="mod-emu-control">
-          <span>Console</span>
-          <div className="mod-emu-buttons">
-            <Button onClick={() => emulatorConsole(1)}>Open console</Button>
-            <Button onClick={() => emulatorConsole(0)}>Close console</Button>
-          </div>
-        </div>
-        <div className="mod-emu-control mod-emu-hwid">
-          <div className="input mod-hwid-input">
-            <input
-              value={profile} placeholder="HWID profile" aria-label="HWID profile" spellCheck={false}
-              onChange={(e) => setProfile(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && profile) emulatorSeed(profile); }}
-            />
-          </div>
-          <Button look="primary" disabled={!profile} onClick={() => emulatorSeed(profile)}>Apply</Button>
-        </div>
-        {!!emulator.status && <div className="mod-emu-status">{emulator.status}</div>}
       </div>
     </>
   );

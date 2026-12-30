@@ -11,8 +11,6 @@ type Stage = 'start' | 'installing' | 'done';
 const size = (bytes: number) => (bytes < 1e5 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 const LABELS: Record<string, string> = {
   'Module.dll': 'Orion module',
-  'RobloxPlayerBeta.dll': 'Emulator',
-  'emu.ini': 'Emulator settings',
   'OrionInjector.exe': 'Injector',
 };
 const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
@@ -25,7 +23,7 @@ export function Setup() {
   const [started, setStarted] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const files = versions?.files ?? [];
-  const complete = files.length === 5;
+  const complete = files.length >= 3;
   const source = versions?.source ?? null;
   const manual = versions?.installations.find((i) => i.manual);
   const detected = versions?.installations ?? [];
@@ -41,7 +39,7 @@ export function Setup() {
     setVersions(null);
     host.versions().then((v) => {
       setVersions(v);
-      if (v.files.length < 5) setError(v.emulator ? 'The Roblox download could not be found. Try again in a moment.' : 'GitHub did not answer. Check your connection, or try again in an hour.');
+      if (v.files.length < 3) setError(v.emulator ? 'The Roblox download could not be found. Try again in a moment.' : 'GitHub did not answer. Check your connection, or try again in an hour.');
     }, (e) => setError(message(e)));
   };
   const refresh = () => host.versions().then(setVersions, (e) => setError(message(e)));
@@ -113,11 +111,10 @@ export function Setup() {
           <h1>{title}</h1>
           <p className="sub">
             {stage === 'done'
-              ? (source?.manual ? 'Orion files match their checksums. Files were written to your Roblox folder; original DLL is RobloxPlayerBeta.dll.bak.'
-                : source ? 'Orion files match their checksums. Roblox was reused from your PC.'
+              ? (source ? 'Orion files match their checksums. Roblox was reused from your PC.'
                 : 'Every file matches its checksum.')
               : versions?.roblox
-                ? (source?.manual ? 'Roblox is already on this PC. Orion files are copied into your Roblox folder.'
+                ? (source?.manual ? 'Roblox is already on this PC. Orion files are downloaded and Roblox stays on its stock DLL.'
                   : source ? 'Roblox is already on this PC. Only Orion files are downloaded.'
                   : 'Everything Orion needs, Roblox included.')
                 : error ? 'The latest files could not be loaded.' : 'Checking for the latest files'}

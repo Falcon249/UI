@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { IconName } from '../lib/icons.gen';
 import {
-  cancelLaunch, closeLaunch, findScripts, go, launch, launchReady, newScript, openSettings, openTab, useStore, type State,
+  attachRunning, cancelLaunch, closeLaunch, findScripts, launch, newScript, openSettings, openTab, useStore,
+  type State,
 } from '../lib/store';
 import { SECTIONS } from '../views/Settings';
 import { Lens } from './Lens';
@@ -11,11 +12,7 @@ import { Button, Icon, Modal } from './ui';
 
 export function LaunchModal() {
   const { target, steps, step, error, blocked } = useStore((s) => s.launch)!;
-  const ready = useStore((s) => launchReady(s.launch));
-  // Once Roblox is connected, putting the dialog away leaves it running.
-  const connecting = steps.indexOf('Connecting to the module');
-  const connected = connecting >= 0 && step > connecting;
-  const dismiss = ready || error || blocked || connected ? closeLaunch : cancelLaunch;
+  const dismiss = error || blocked ? closeLaunch : cancelLaunch;
   if (blocked)
     return (
       <Modal label="Roblox is already open" className="small" onClose={dismiss}>
@@ -29,9 +26,9 @@ export function LaunchModal() {
     );
   return (
     <Modal label="Launching Roblox" className="launch" onClose={dismiss}>
-      <h2>{error ? 'Roblox did not start' : ready ? 'Roblox is ready' : `Launching ${target.name ?? 'Roblox'}`}</h2>
-      <p>{error ?? (ready ? (target.placeId ? 'You are in the game. Continue to run your scripts.' : 'Join a game in Roblox, then run your scripts.') : 'Roblox opens in its own window.')}</p>
-      <div className={`bar ${ready ? 'done' : ''}`}><i style={{ width: `${(Math.min(step + (ready ? 0 : 0.5), steps.length) / steps.length) * 100}%` }} /></div>
+      <h2>{error ? 'Roblox did not start' : `Launching ${target.name ?? 'Roblox'}`}</h2>
+      <p>{error ?? 'Roblox opens in its own window. Attach when it has loaded.'}</p>
+      <div className="bar"><i style={{ width: `${(Math.min(step + 0.5, steps.length) / steps.length) * 100}%` }} /></div>
       <ol>
         {steps.map((label, i) => (
           <li key={label} className={i < step ? 'done' : i === step ? 'now' : ''}>
@@ -42,9 +39,7 @@ export function LaunchModal() {
       </ol>
       <footer>
         {error && <Button look="primary" onClick={() => { closeLaunch(); launch(target); }}>Try again</Button>}
-        {ready
-          ? <Button look="primary" autoFocus onClick={() => { closeLaunch(); go('editor'); }}>Continue</Button>
-          : <Button onClick={dismiss}>{error ? 'Close' : connected ? 'Hide' : 'Cancel'}</Button>}
+        <Button onClick={dismiss}>{error ? 'Close' : 'Cancel'}</Button>
       </footer>
     </Modal>
   );
@@ -88,7 +83,10 @@ export function Palette() {
   const close = () => useStore.setState({ palette: false });
 
   const all: Command[] = [
-    ...(client ? [] : [{ label: 'Launch Roblox', group: 'Action', icon: 'play' as const, run: () => launch() }]),
+    ...(client ? [] : [
+      { label: 'Launch Roblox', group: 'Action', icon: 'play' as const, run: () => launch() },
+      { label: 'Attach to running Roblox', group: 'Action', icon: 'plug' as const, run: () => void attachRunning() },
+    ]),
     { label: 'New script', group: 'Action', icon: 'plus', run: () => newScript() },
     ...files.map((f): Command => ({ label: f.name, group: 'Script', icon: 'file', run: () => openTab(f.id) })),
     ...recents.map((r): Command => ({ label: `Join ${r.name}`, group: 'Game', icon: 'gamepad', run: () => launch(r) })),
