@@ -843,13 +843,12 @@ pub async fn launch(p: &Value) -> Result<Value, String> {
         );
     }
     let exe = dir.join("RobloxPlayerBeta.exe");
-    updates::ensure_compat(&exe)?;
+    updates::clear_compat(&exe)?;
     let (pid, handle) = spawn_client(&exe, &link_args, &dir)?;
     STARTED.lock().unwrap().insert(pid, handle);
     Ok(json!({ "pid": pid, "at": at }))
 }
 
-/// Starts Roblox through the shell so its "run as administrator" compatibility flag applies.
 /// Returns the process id and the process handle used to stop it later.
 #[cfg(windows)]
 fn spawn_client(
@@ -867,7 +866,7 @@ fn spawn_client(
     let wide = |text: &OsStr| -> Vec<u16> {
         text.encode_wide().chain(std::iter::once(0)).collect()
     };
-    let verb = wide(OsStr::new("runas"));
+    let verb = wide(OsStr::new("open"));
     let file = wide(exe.as_os_str());
     let params_text = args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
     let params = wide(OsStr::new(&params_text));

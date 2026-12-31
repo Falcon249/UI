@@ -1602,52 +1602,41 @@ async fn install_inner(app: AppHandle, fresh: bool) -> Result<(), String> {
             let _ = std::fs::remove_file(path);
         }
     }
-    let _ = ensure_compat(&target.join("RobloxPlayerBeta.exe"));
+    let _ = clear_compat(&target.join("RobloxPlayerBeta.exe"));
     Ok(())
 }
 
-/// Sets the same Windows compatibility flags the other Roblox installs use: Windows 8 mode,
-/// fullscreen optimizations off, and run as administrator.
 #[cfg(windows)]
-pub fn ensure_compat(exe: &Path) -> Result<(), String> {
+pub fn clear_compat(exe: &Path) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
     };
-    const ERROR_SUCCESS: u32 = 0;
-    const FLAGS: &str = "~ DISABLEDXMAXIMIZEDWINDOWEDMODE RUNASADMIN WIN8RTM";
     let wide = |text: &OsStr| -> Vec<u16> { text.encode_wide().chain(std::iter::once(0)).collect() };
     let subkey = wide(OsStr::new(
         r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers",
     ));
     let name = wide(exe.as_os_str());
-    let value = wide(OsStr::new(FLAGS));
     let mut key: HKEY = std::ptr::null_mut();
-    let rc = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut key) };
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
     if rc != ERROR_SUCCESS {
         return Err(format!("Windows could not open Roblox compatibility settings ({rc})"));
     }
-    let bytes = (value.len() * std::mem::size_of::<u16>()) as u32;
-    let rc = unsafe {
-        RegSetValueExW(
-            key,
-            name.as_ptr(),
-            0,
-            REG_SZ,
-            value.as_ptr() as *const u8,
-            bytes,
-        )
-    };
+    let rc = unsafe { RegDeleteValueW(key, name.as_ptr()) };
     unsafe { RegCloseKey(key) };
-    if rc != ERROR_SUCCESS {
-        return Err(format!("Windows could not save Roblox compatibility settings ({rc})"));
+    if rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND {
+        return Err(format!("Windows could not clear Roblox compatibility settings ({rc})"));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
-pub fn ensure_compat(_exe: &Path) -> Result<(), String> {
+pub fn clear_compat(_exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
