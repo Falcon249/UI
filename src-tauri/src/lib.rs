@@ -380,11 +380,6 @@ async fn orion(app: AppHandle, channel: String, payload: Option<Value>) -> Resul
         "autoexec:read" => module_settings::autoexec_read(pid_of(&p), &p).await,
         "blocklist:get" => Ok(module_settings::blocklist_get(pid_of(&p)).await),
         "blocklist:set" => module_settings::blocklist_set(pid_of(&p), &p).await,
-        "updater:check" => module_settings::updater_check(pid_of(&p)).await,
-        "updater:trigger" => {
-            let apply = p.get("apply").and_then(|v| v.as_bool()).unwrap_or(true);
-            module_settings::updater_trigger(pid_of(&p), apply).await
-        }
         _ => Err(format!("Unknown channel {channel}")),
     }
 }

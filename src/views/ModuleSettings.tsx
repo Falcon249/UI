@@ -7,7 +7,7 @@ import {
   addFile, changeSaveInstance, copy, dispatchModule, fail, flushDraft,
   flushSaveInstance, loadAutoExec, loadBlocklist, loadModuleState, loadSaveInstance, openFile, openTab,
   openUrl, readAutoExec, saveAutoExec, setModuleSetting, toast, toggleAutoExec, toggleBlock,
-  unloadModule, updaterTrigger, useStore,
+  unloadModule, useStore,
 } from '../lib/store';
 
 const TABS = [
@@ -513,29 +513,11 @@ function LibrariesTab() {
 // ---- Updates ---------------------------------------------------------------
 
 function UpdatesTab() {
-  const settings = useStore((s) => s.module?.settings);
-  const info = useStore((s) => s.updateInfo);
-  const upToDate = !info?.message;
-  const updating = !!info?.updating;
-  const available = !!info?.available;
-  const action = updating ? 'Updating...' : available ? 'Update' : 'Check';
-
   return (
     <>
       <h3 className="mod-label">UPDATES</h3>
       <div className="card rows">
-        <Row title="Auto-update" desc="Automatically download new builds on startup">
-          <Toggle label="Auto-update" on={!!settings?.autoUpdate} onChange={(on) => setModuleSetting('autoUpdate', on)} />
-        </Row>
-        <Row title="Module update" desc={upToDate ? 'Up to date' : info!.message}>
-          <Button
-            look={available ? 'primary' : 'soft'} disabled={updating}
-            onClick={() => {
-              if (available) void updaterTrigger(true);
-              else void updaterTrigger(false);
-            }}
-          >{action}</Button>
-        </Row>
+        <Row title="Module updater" desc="Updater removed">{null}</Row>
         <Row title="Unload module" desc="Detach and exit process">
           <Button onClick={unloadModule}>Unload</Button>
         </Row>

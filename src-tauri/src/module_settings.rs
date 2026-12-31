@@ -400,7 +400,6 @@ pub fn fallback_settings() -> Value {
         "oth": gate_value(&g, "oth"),
         "raknet": gate_value(&g, "raknet"),
         "net": gate_value(&g, "net"),
-        "autoUpdate": gate_value(&g, "auto-update"),
         "toggleKey": toggle_key_name(vk),
         "toggleKeyVk": vk,
     })
@@ -415,7 +414,6 @@ const SETTING_GATES: &[(&str, &str)] = &[
     ("oth", "oth"),
     ("raknet", "raknet"),
     ("net", "net"),
-    ("autoUpdate", "auto-update"),
 ];
 
 pub async fn settings_set(pid: Option<u32>, key: &str, value: &Value) -> Result<Value, String> {
@@ -520,25 +518,6 @@ pub async fn dispatch(pid: Option<u32>, payload: &Value) -> Result<Value, String
         30_000,
     )
     .await
-}
-
-pub async fn updater_check(pid: Option<u32>) -> Result<Value, String> {
-    if roblox::bridge_attached(pid) {
-        return roblox::bridge_call(pid, "updater.check", json!({}), 8000).await;
-    }
-    Ok(json!({
-        "message": "Attach Roblox to check for module updates",
-        "available": false,
-        "updating": false,
-        "availableVersion": "",
-    }))
-}
-
-pub async fn updater_trigger(pid: Option<u32>, apply: bool) -> Result<Value, String> {
-    if !roblox::bridge_attached(pid) {
-        return Err("Attach Roblox to update the module".into());
-    }
-    roblox::bridge_call(pid, "updater.trigger", json!({ "apply": apply }), 8000).await
 }
 
 pub async fn unload(pid: Option<u32>) -> Result<Value, String> {

@@ -13,7 +13,6 @@ const MARKERS: &[(&str, &str)] = &[
     ("fps-overlay", "fps-overlay.on"),
     ("mcp", "mcp.on"),
     ("logs", "logs.on"),
-    ("auto-update", "auto-update.on"),
 ];
 
 pub fn gates() -> Value {

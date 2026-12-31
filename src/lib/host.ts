@@ -63,7 +63,7 @@ export interface ClientState { pid: number; placeId: number; jobId: string }
 export interface Blocker { pid: number; inGame: boolean }
 export interface ConsoleEntry { type: string; text: string }
 
-export type Gate = 'oth' | 'raknet' | 'net' | 'autoexec' | 'internal-ui' | 'fps-overlay' | 'mcp' | 'logs' | 'auto-update';
+export type Gate = 'oth' | 'raknet' | 'net' | 'autoexec' | 'internal-ui' | 'fps-overlay' | 'mcp' | 'logs';
 export type Gates = Record<Gate, boolean>;
 
 export interface ModuleSettings {
@@ -76,19 +76,16 @@ export interface ModuleSettings {
   oth: boolean;
   raknet: boolean;
   net: boolean;
-  autoUpdate: boolean;
   toggleKey: string;
   toggleKeyVk: number;
 }
 export interface ModuleSelf { id: number; ordinal: number; username: string; placeId: number; jobId: string; pid: number; port: number }
-export interface ModuleUpdate { message: string; available: boolean; updating: boolean; availableVersion: string }
 export interface ModuleState {
   version: string;
   brand: string;
   pid: number;
   self: ModuleSelf;
   settings: ModuleSettings;
-  update: ModuleUpdate;
 }
 export interface McpInfo { running: boolean; port: number; url: string; command: string }
 /** Mirrors the module bridge `state` response; the module may be absent. */
@@ -184,8 +181,6 @@ export interface BlocklistState {
   functions: BlocklistEntry[];
 }
 
-export type UpdateInfo = Partial<ModuleUpdate> & Pick<ModuleUpdate, 'message' | 'available' | 'updating'>;
-
 /** Swaps the window between the setup flow and the app; the shell persists state. */
 function showWindow(kind: 'setup' | 'app') {
   location.hash = `#${kind}`;
@@ -270,6 +265,4 @@ export const host = {
   blocklistGet: (pid?: number) => call<BlocklistState>('blocklist:get', { pid }),
   blocklistSet: (pid: number | undefined, kind: 'function' | 'service', name: string, blocked: boolean) =>
     call<BlocklistState>('blocklist:set', { pid, kind, name, blocked }),
-  updaterCheck: (pid?: number) => call<UpdateInfo>('updater:check', { pid }),
-  updaterTrigger: (pid: number, apply: boolean) => call<UpdateInfo>('updater:trigger', { pid, apply }),
 };

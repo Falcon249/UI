@@ -4,7 +4,7 @@ import { cleanName, fileName, message, sleep, uid } from './format';
 import {
   host, SAVEINSTANCE_DEFAULTS, type AutoExecList, type Blocker, type BlocklistState, type ClientState,
   type Game, type Gate, type Gates, type ModuleSettings, type ModuleSnapshot, type ModuleTheme,
-  type RobloxUser, type SaveInstanceConfig, type UpdateInfo, type Versions,
+  type RobloxUser, type SaveInstanceConfig, type Versions,
 } from './host';
 import { sampleFiles } from './sample';
 import type { Theme } from './themes';
@@ -106,7 +106,6 @@ interface Live {
   saveInstance: SaveInstanceConfig;
   autoExec: AutoExecList | null;
   blocklist: BlocklistState | null;
-  updateInfo: UpdateInfo | null;
   reinstall: { started: number; received: number[] } | null;
 }
 export type State = Saved & Live;
@@ -169,7 +168,6 @@ export const useStore = create<State>()(
       saveInstance: SAVEINSTANCE_DEFAULTS,
       autoExec: null,
       blocklist: null,
-      updateInfo: null,
       reinstall: null,
     }),
     {
@@ -585,10 +583,10 @@ const attachedPid = () => {
 
 export const loadModuleState = () =>
   host.moduleState(attachedPid()).then((snapshot) => {
-    set((s) => {
+    set(() => {
       // A poll that started before detach must not resurrect a stale snapshot.
       if (snapshot.attached && get().client?.pid !== snapshot.state?.pid) return {};
-      return { module: snapshot, updateInfo: snapshot.state?.update ?? s.updateInfo };
+      return { module: snapshot };
     });
   }, () => {});
 
@@ -602,10 +600,6 @@ export function setModuleSetting(key: keyof ModuleSettings, value: boolean | num
   set((s) => (s.module ? { module: { ...s.module, settings: flip(s.module.settings)! } } : {}));
   return host.setModuleSetting(key, value, attachedPid()).then((settings) => {
     set((s) => (s.module ? { module: { ...s.module, settings: { ...s.module.settings, ...settings } } } : {}));
-    if (key === 'autoUpdate' && value === true) {
-      const available = get().updateInfo?.available;
-      if (available) updaterTrigger(true);
-    }
     if (key === 'mcp') void loadModuleState();
     return settings;
   }).catch((e) => {
@@ -681,22 +675,6 @@ export function toggleBlock(entry: BlocklistState['services'][number], kind: 'se
   });
 }
 
-export function updaterCheck() {
-  return host.updaterCheck(attachedPid()).then((updateInfo) => {
-    set({ updateInfo });
-    return updateInfo;
-  }, fail);
-}
-export function updaterTrigger(apply: boolean) {
-  const pid = get().client?.pid;
-  if (!pid) return apply ? Promise.resolve(null) : updaterCheck();
-  return host.updaterTrigger(pid, apply).then((res) => {
-    set((s) => ({ updateInfo: { ...s.updateInfo, ...res } }));
-    // A triggered update replaces the module shortly; poll once after it has had time.
-    if (apply && res.updating) window.setTimeout(() => void loadModuleState(), 2500);
-    return res;
-  }, fail);
-}
 export const unloadModule = () => {
   const pid = get().client?.pid;
   if (!pid) return;
