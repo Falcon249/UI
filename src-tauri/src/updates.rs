@@ -16,7 +16,6 @@ const MODULE_REPO: &str = "Orion-Executor/Module";
 const EMULATOR_REPO: &str = "Orion-Executor/Emulator";
 const INJECTOR_FILE: &str = "OrionInjector.exe";
 const INJECTOR_URL: &str = "https://github.com/Orion-Executor/Injector";
-const BUNDLED_INJECTOR: &[u8] = include_bytes!("../resources/OrionInjector.exe");
 const BUNDLED_INJECTOR_TAG: &str = "1.2";
 const CDN: &str = "https://setup.rbxcdn.com";
 
@@ -28,16 +27,6 @@ fn folder() -> PathBuf {
 }
 fn manifest() -> PathBuf {
     folder().join("installed.json")
-}
-
-/// The injector shipped inside this build: its SHA-256 and size.
-fn bundled_injector() -> (String, u64) {
-    static INFO: LazyLock<(String, u64)> = LazyLock::new(|| {
-        let mut hasher = Sha256::new();
-        hasher.update(BUNDLED_INJECTOR);
-        (hex::encode(hasher.finalize()), BUNDLED_INJECTOR.len() as u64)
-    });
-    INFO.clone()
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -153,51 +142,13 @@ pub fn active_client() -> Option<(String, PathBuf)> {
     Some((state.client, dir))
 }
 
-/// Puts the injector baked into this build at `%APPDATA%\Orion\bin\OrionInjector.exe`,
-/// replacing an older download (such as the v1.4 release with stale client patches).
+/// No bundled injector exists in this build; installation is handled elsewhere.
 pub fn ensure_injector() -> Result<(), String> {
-    let path = folder().join(INJECTOR_FILE);
-    let (sha, _) = bundled_injector();
-    if file_sha256(&path).as_deref() == Some(sha.as_str()) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(folder()).map_err(|e| format!("Could not prepare the injector folder ({e})."))?;
-    let part = side_path(&path, ".part");
-    std::fs::write(&part, BUNDLED_INJECTOR).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("Could not write the injector ({e}).")
-    })?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|_| {
-            let _ = std::fs::remove_file(&part);
-            "The injector is in use. Close Roblox and try again.".to_string()
-        })?;
-    }
-    std::fs::rename(&part, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("Could not install the injector ({e}).")
-    })?;
     Ok(())
 }
 
-/// Startup repair: replaces an older installed injector with the bundled one and
-/// keeps the install manifest in step.
-pub fn sync_injector() {
-    let Ok(raw) = std::fs::read_to_string(manifest()) else { return };
-    let Ok(mut state) = serde_json::from_str::<Installed>(&raw) else { return };
-    if ensure_injector().is_err() {
-        return;
-    }
-    let (sha, _) = bundled_injector();
-    if state.injector == BUNDLED_INJECTOR_TAG && state.injector_sha == sha {
-        return;
-    }
-    state.injector = BUNDLED_INJECTOR_TAG.to_string();
-    state.injector_sha = sha;
-    if let Ok(pretty) = serde_json::to_string_pretty(&state) {
-        let _ = std::fs::write(manifest(), pretty);
-    }
-}
+/// Startup repair is a no-op without a bundled injector.
+pub fn sync_injector() {}
 
 fn same_file(a: &Path, b: &Path) -> bool {
     let (Ok(mut left), Ok(mut right)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
@@ -424,16 +375,8 @@ fn tag_of(release: &serde_json::Value) -> &str {
     release.get("tag_name").and_then(|v| v.as_str()).unwrap_or("")
 }
 
-/// Auto-updating is disabled: the updater only sends a ping to localhost and
-/// never fetches release assets or version information.
-async fn ping_localhost() {
-    if let Ok(mut stream) = tokio::net::TcpStream::connect("127.0.0.1:80").await {
-        let _ = stream.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").await;
-    }
-}
-
+/// Auto-updating is disabled: no release assets or version information are fetched.
 async fn load() -> serde_json::Value {
-    ping_localhost().await;
     serde_json::json!({
         "roblox": serde_json::Value::Null,
         "client": serde_json::Value::Null,
@@ -1307,7 +1250,6 @@ pub async fn reinstall(app: AppHandle) -> Result<(), String> {
 }
 
 async fn install_inner(_app: AppHandle, _fresh: bool) -> Result<(), String> {
-    ping_localhost().await;
     Ok(())
 }
 
