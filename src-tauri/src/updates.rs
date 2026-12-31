@@ -424,136 +424,27 @@ fn tag_of(release: &serde_json::Value) -> &str {
     release.get("tag_name").and_then(|v| v.as_str()).unwrap_or("")
 }
 
+/// Auto-updating is disabled: the updater only sends a ping to localhost and
+/// never fetches release assets or version information.
+async fn ping_localhost() {
+    if let Ok(mut stream) = tokio::net::TcpStream::connect("127.0.0.1:80").await {
+        let _ = stream.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").await;
+    }
+}
+
 async fn load() -> serde_json::Value {
-    let (weao, modules, emulators) = tokio::join!(
-        get_json_ua("https://weao.xyz/api/versions/current", "WEAO-3PService"),
-        releases(MODULE_REPO),
-        releases(EMULATOR_REPO),
-    );
-    let weao = weao.ok();
-
-    let roblox = weao.as_ref().and_then(|w| {
-        let wr = w.get("WindowsResponse")?;
-        if wr.is_null() {
-            return None;
-        }
-        Some(serde_json::json!({
-            "version": wr.get("version").cloned().unwrap_or(serde_json::Value::Null),
-            "hash": w.get("Windows").cloned().unwrap_or(serde_json::Value::Null),
-            "at": wr.get("timestamp").and_then(|t| t.as_f64()).map(|t| (t * 1000.0) as i64).unwrap_or(0),
-        }))
-    });
-
-    let module = modules.iter().find(|r| pick(r, "Module.dll").is_some());
-    let usable: Vec<&serde_json::Value> = emulators
-        .iter()
-        .filter(|r| pick(r, "RobloxPlayerBeta.dll").is_some())
-        .collect();
-    let roblox_version = roblox
-        .as_ref()
-        .and_then(|r| r.get("version"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let emulator = usable
-        .iter()
-        .find(|r| !roblox_version.is_empty() && tag_of(r).contains(roblox_version))
-        .or_else(|| usable.first())
-        .copied();
-    let built = emulator
-        .and_then(|e| {
-            static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+){3}").unwrap());
-            VERSION.find(tag_of(e)).map(|m| m.as_str().to_string())
-        })
-        .unwrap_or_default();
-    let hash: Option<String> = emulator
-        .and_then(|e| {
-            static HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"version-[0-9a-f]{16}").unwrap());
-            let text = format!(
-                "{} {}",
-                e.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                e.get("body").and_then(|v| v.as_str()).unwrap_or("")
-            );
-            HASH.find(&text).map(|m| m.as_str().to_string())
-        })
-        .or_else(|| {
-            if !built.is_empty() && roblox_version == built {
-                roblox
-                    .as_ref()
-                    .and_then(|r| r.get("hash"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-            } else {
-                None
-            }
-        });
-
-    let pkgs = match &hash {
-        Some(h) => packages(h).await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    *CLIENT_PACKAGES.lock().unwrap() = pkgs.clone();
-
-    let client_file = if !pkgs.is_empty() {
-        Some(serde_json::json!({
-            "name": "Roblox",
-            "size": pkgs.iter().map(|p| p.size).sum::<u64>(),
-            "sha256": "",
-            "url": "",
-        }))
-    } else {
-        None
-    };
-    let client_top = if !pkgs.is_empty() {
-        hash.as_ref().map(|h| serde_json::json!({"hash": h, "version": built}))
-    } else {
-        None
-    };
-
-    let modules_out: Vec<serde_json::Value> = modules
-        .iter()
-        .take(6)
-        .map(|r| {
-            serde_json::json!({
-                "version": tag_of(r).trim_start_matches('v'),
-                "at": parse_iso_ms(r.get("published_at").and_then(|v| v.as_str()).unwrap_or("")),
-                "url": r.get("html_url").cloned().unwrap_or(serde_json::Value::Null),
-                "changes": changes(r.get("body").and_then(|v| v.as_str()).unwrap_or("")),
-            })
-        })
-        .collect();
-
-    let mut files: Vec<serde_json::Value> = Vec::new();
-    if let Some(c) = &client_file {
-        files.push(c.clone());
-    }
-    if let Some(m) = module.and_then(|r| pick(r, "Module.dll")) {
-        files.push(m);
-    }
-    {
-        let (bundled_sha, bundled_size) = bundled_injector();
-        files.push(serde_json::json!({
-            "name": INJECTOR_FILE,
-            "size": bundled_size,
-            "sha256": bundled_sha,
-            "url": "",
-        }));
-    }
-
+    ping_localhost().await;
     serde_json::json!({
-        "roblox": roblox,
-        "client": client_top,
-        "modules": modules_out,
-        "emulator": emulator.map(|e| serde_json::json!({
-            "tag": tag_of(e),
-            "roblox": built,
-            "url": e.get("html_url").cloned().unwrap_or(serde_json::Value::Null),
-        })),
+        "roblox": serde_json::Value::Null,
+        "client": serde_json::Value::Null,
+        "modules": [],
+        "emulator": serde_json::Value::Null,
         "injector": {
             "tag": BUNDLED_INJECTOR_TAG,
             "url": INJECTOR_URL,
         },
-        "module": module.map(|r| tag_of(r).trim_start_matches('v').to_string()),
-        "files": files,
+        "module": serde_json::Value::Null,
+        "files": [],
         "installed": serde_json::Value::Null,
     })
 }
@@ -1415,194 +1306,8 @@ pub async fn reinstall(app: AppHandle) -> Result<(), String> {
     install_inner(app, true).await
 }
 
-async fn install_inner(app: AppHandle, fresh: bool) -> Result<(), String> {
-    let v = versions().await;
-    let files = v.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();
-    let module = v.get("module").and_then(|m| m.as_str()).map(String::from);
-    let emulator = v
-        .get("emulator")
-        .and_then(|e| e.get("tag"))
-        .and_then(|t| t.as_str())
-        .map(String::from);
-    let injector = v
-        .get("injector")
-        .and_then(|e| e.get("tag"))
-        .and_then(|t| t.as_str())
-        .map(String::from);
-    let injector_sha = files
-        .iter()
-        .find(|f| f.get("name").and_then(|n| n.as_str()) == Some(INJECTOR_FILE))
-        .and_then(|f| f.get("sha256"))
-        .and_then(|s| s.as_str())
-        .map(String::from);
-    let client = v.get("client").cloned().unwrap_or(serde_json::Value::Null);
-    let client_hash = client.get("hash").and_then(|h| h.as_str()).map(String::from);
-    let client_version = client
-        .get("version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let (Some(module), Some(emulator), Some(injector), Some(injector_sha), Some(client_hash)) = (
-        module,
-        emulator,
-        injector,
-        injector_sha,
-        client_hash.filter(|h| !h.is_empty()),
-    ) else {
-        return Err("The downloads could not be found. Check your connection and try again.".into());
-    };
-    if files.len() < 3 {
-        return Err("The downloads could not be found. Check your connection and try again.".into());
-    }
-
-    let manual_dir = crate::sources::manual_for(&client_version);
-    let target = manual_dir
-        .clone()
-        .unwrap_or_else(|| paths::clients().join(&client_hash));
-    CANCEL.store(false, Ordering::SeqCst);
-    if fresh {
-        remove_for_reinstall(&client_hash)?;
-    }
-    std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
-    let have = if fresh { None } else { installed() };
-    let sizes: Vec<u64> = files
-        .iter()
-        .map(|f| f.get("size").and_then(|s| s.as_u64()).unwrap_or(0))
-        .collect();
-    let received: Vec<u64> = files
-        .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            let done = if name == "Roblox" {
-                have.as_ref().map_or(false, |h| {
-                    h.client == client_hash && installed_dir(h) == target
-                })
-            } else if name == INJECTOR_FILE {
-                have.as_ref().map_or(false, |h| {
-                    h.injector == injector
-                        && h.injector_sha == injector_sha
-                        && file_sha256(&folder().join(INJECTOR_FILE)).as_deref()
-                            == Some(injector_sha.as_str())
-                })
-            } else {
-                let sha = f.get("sha256").and_then(|s| s.as_str()).unwrap_or("");
-                have.as_ref()
-                    .and_then(|h| h.files.get(name))
-                    .map_or(false, |got| got == sha)
-            };
-            if done { sizes[i] } else { 0 }
-        })
-        .collect();
-    let reporter = Arc::new(Reporter {
-        app: app.clone(),
-        sizes: sizes.clone(),
-        received: Mutex::new(received),
-        last: Mutex::new(Instant::now() - Duration::from_secs(1)),
-    });
-    reporter.initial();
-
-    let cancel_flag = || CANCEL.load(Ordering::SeqCst);
-
-    // The small files first, so a blocked GitHub shows before the long download.
-    for i in (0..files.len()).rev() {
-        if reporter.received.lock().unwrap()[i] == sizes[i] {
-            continue;
-        }
-        let f = &files[i];
-        let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-        if name == "Roblox" {
-            let rep = reporter.clone();
-            let cb: OnBytes = Arc::new(move |n| rep.report(i, n));
-            let cancelled: CancelFn = Arc::new(cancel_flag);
-            install_client(
-                &client_hash,
-                &client_version,
-                target.clone(),
-                cb,
-                cancelled,
-            )
-            .await?;
-            continue;
-        }
-        if name == INJECTOR_FILE {
-            let rep = reporter.clone();
-            let total = sizes[i];
-            let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                ensure_injector()?;
-                rep.report(i, total);
-                Ok(())
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            result?;
-            continue;
-        }
-        let url = f.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
-        let sha = f.get("sha256").and_then(|s| s.as_str()).unwrap_or("").to_string();
-        let path = folder().join(&name);
-        let rep = reporter.clone();
-        let result = download(
-            &url,
-            &path,
-            Check::Sha256(sha),
-            &|n| rep.report(i, n),
-            &cancel_flag,
-        )
-        .await;
-        if result.is_err() {
-            let mut part = path.as_os_str().to_owned();
-            part.push(".part");
-            let _ = std::fs::remove_file(PathBuf::from(part));
-        }
-        result?;
-    }
-
-    ensure_stock_client(&target, &client_hash)?;
-    // Older versions copied these into the Roblox folder for the emulator; the injector reads them from Orion's bin folder.
-    for legacy in ["Module.dll", "emu.ini", INJECTOR_FILE] {
-        let path = target.join(legacy);
-        if path.is_file() {
-            std::fs::remove_file(&path)
-                .map_err(|_| format!("{legacy} is in use. Close Roblox and try again."))?;
-        }
-    }
-
-    let mut file_map = serde_json::Map::new();
-    for f in files.iter().skip(1) {
-        let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
-        if name == INJECTOR_FILE {
-            continue;
-        }
-        file_map.insert(
-            name.to_string(),
-            f.get("sha256").cloned().unwrap_or(serde_json::Value::Null),
-        );
-    }
-    let state = serde_json::json!({
-        "module": module,
-        "emulator": emulator,
-        "injector": injector,
-        "client": client_hash,
-        "client_dir": target.to_string_lossy(),
-        "files": file_map,
-        "injector_sha": injector_sha,
-    });
-    let pretty = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
-    std::fs::write(manifest(), pretty).map_err(|e| e.to_string())?;
-    let own_copy = paths::clients().join(&client_hash);
-    if target != own_copy {
-        let _ = std::fs::remove_dir_all(&own_copy);
-    }
-    let _ = std::fs::remove_dir_all(paths::stock_client(&client_hash));
-    // The injector does not need the emulator DLL or its settings.
-    for legacy in ["RobloxPlayerBeta.dll", "emu.ini"] {
-        let path = folder().join(legacy);
-        if path.is_file() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    let _ = ensure_compat(&target.join("RobloxPlayerBeta.exe"));
+async fn install_inner(_app: AppHandle, _fresh: bool) -> Result<(), String> {
+    ping_localhost().await;
     Ok(())
 }
 
